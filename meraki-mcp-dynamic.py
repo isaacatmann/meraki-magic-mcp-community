@@ -11,6 +11,7 @@ import functools
 import inspect
 import hashlib
 import threading
+import requests
 from typing import Any, Dict, Optional
 from datetime import datetime, timedelta
 from mcp.server.fastmcp import FastMCP
@@ -841,6 +842,65 @@ async def clear_cached_files(older_than_hours: int = 24) -> str:
         return json.dumps({
             "error": str(e)
         }, indent=2)
+
+
+###################
+# CURATED TOOLS — SDK GAPS
+# Endpoints missing from the meraki Python SDK are implemented here as direct
+# REST calls using the same API key.
+###################
+
+@mcp.tool()
+async def getOrganizationWirelessRadioRrmByNetwork(
+    organizationId: str = Field(..., description="Organization ID (e.g. 3701958893698548358)")
+) -> dict:
+    """List the AutoRF / RRM settings for all wireless networks in an organization.
+
+    Returns AI Channel Planning, Busy Hour, FRA, and overall AI-RRM status
+    per network — not yet exposed through the meraki Python SDK.
+
+    Key fields per network item:
+      - networkId, name, timeZone
+      - channel.avoidance.enabled        — AI Channel Planning on/off
+      - busyHour.minimizeChanges.enabled — Busy Hour on/off
+      - busyHour.schedule.mode           — 'automatic' or 'manual'
+      - busyHour.schedule.automatic.start/end — Auto busy hour window
+      - fra.enabled                      — Flexible Radio Assignment on/off
+      - ai.enabled                       — Master AI-RRM toggle
+    """
+    cache_key = f"getOrganizationWirelessRadioRrmByNetwork:{organizationId}"
+    if ENABLE_CACHING:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    url = f"https://api.meraki.com/api/v1/organizations/{organizationId}/wireless/radio/rrm/byNetwork"
+    headers = {
+        "X-Cisco-Meraki-API-Key": MERAKI_API_KEY,
+        "Content-Type": "application/json",
+    }
+
+    try:
+        response = await asyncio.to_thread(
+            lambda: requests.get(url, headers=headers, timeout=30, allow_redirects=True)
+        )
+        response.raise_for_status()
+        data = response.json()
+
+        if ENABLE_CACHING:
+            cache.set(cache_key, data)
+
+        return data
+
+    except requests.exceptions.HTTPError as e:
+        return {
+            "error": "HTTP error",
+            "status_code": e.response.status_code if e.response else None,
+            "message": str(e),
+        }
+    except Exception as e:
+        return {"error": "Request failed", "message": str(e)}
+
 
 # Module-level ASGI app for external uvicorn invocation
 app = mcp.streamable_http_app() if MCP_TRANSPORT in ("http", "streamable-http") else None
