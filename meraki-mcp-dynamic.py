@@ -903,6 +903,91 @@ async def getOrganizationWirelessRadioRrmByNetwork(
         return {"error": "Request failed", "message": str(e)}
 
 
+@mcp.tool()
+async def getOrganizationSwitchPortsTransceiversReadingsHistoryBySwitch(
+    organizationId: str = Field(..., description="Organization ID (e.g. 3701958893698548358)"),
+    networkIds: Optional[list] = Field(None, description="Networks for which information should be gathered."),
+    serials: Optional[list] = Field(None, description="Optional parameter to filter usage by switch."),
+    portIds: Optional[list] = Field(None, description="Optional parameter to filter usage by port ID."),
+    t0: Optional[str] = Field(None, description="Beginning of the timespan for the data. Max lookback 30 days."),
+    t1: Optional[str] = Field(None, description="End of the timespan for the data. Max 30 days after t0."),
+    timespan: Optional[float] = Field(None, description="Timespan in seconds (<= 30 days). Do not combine with t0/t1."),
+    interval: Optional[int] = Field(None, description="Interval in seconds: 300, 1200, 14400, or 86400."),
+    perPage: Optional[int] = Field(None, description="Entries per page, 3-100. Default 50."),
+    startingAfter: Optional[str] = Field(None, description="Pagination token — do not set manually."),
+    endingBefore: Optional[str] = Field(None, description="Pagination token — do not set manually."),
+) -> dict:
+    """Return time-series digital optical monitoring (DOM) readings for SFP/SFP+ ports
+    on each DOM-enabled switch in an organization, plus the error/warning thresholds
+    for each relevant transceiver — not yet exposed through the meraki Python SDK.
+
+    DOM is supported on MS120/125/130/150/210/225/250/350/355/410/425 running MS17+
+    firmware. QSFP transceivers are not covered.
+
+    Key fields per port reading (readings[].byMetric):
+      - power.transmit / power.receive   — dBm (min/max/median over the interval)
+      - temperature.celsius / .fahrenheit
+      - supplyVoltage.level               — volts
+      - laserBiasCurrent.draw             — mA
+    Each reading also carries a thresholdSetId; cross-reference against
+    meta.thresholds[] in the response for the error/warning bands.
+    """
+    cache_key = f"getOrganizationSwitchPortsTransceiversReadingsHistoryBySwitch:{organizationId}:{networkIds}:{serials}:{portIds}:{t0}:{t1}:{timespan}:{interval}:{perPage}:{startingAfter}:{endingBefore}"
+    if ENABLE_CACHING:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    url = f"https://api.meraki.com/api/v1/organizations/{organizationId}/switch/ports/transceivers/readings/history/bySwitch"
+    headers = {
+        "X-Cisco-Meraki-API-Key": MERAKI_API_KEY,
+        "Content-Type": "application/json",
+    }
+
+    params: Dict[str, Any] = {}
+    if t0 is not None:
+        params["t0"] = t0
+    if t1 is not None:
+        params["t1"] = t1
+    if timespan is not None:
+        params["timespan"] = timespan
+    if interval is not None:
+        params["interval"] = interval
+    if perPage is not None:
+        params["perPage"] = perPage
+    if startingAfter is not None:
+        params["startingAfter"] = startingAfter
+    if endingBefore is not None:
+        params["endingBefore"] = endingBefore
+    if networkIds:
+        params["networkIds[]"] = networkIds
+    if serials:
+        params["serials[]"] = serials
+    if portIds:
+        params["portIds[]"] = portIds
+
+    try:
+        response = await asyncio.to_thread(
+            lambda: requests.get(url, headers=headers, params=params, timeout=30, allow_redirects=True)
+        )
+        response.raise_for_status()
+        data = response.json()
+
+        if ENABLE_CACHING:
+            cache.set(cache_key, data)
+
+        return data
+
+    except requests.exceptions.HTTPError as e:
+        return {
+            "error": "HTTP error",
+            "status_code": e.response.status_code if e.response else None,
+            "message": str(e),
+        }
+    except Exception as e:
+        return {"error": "Request failed", "message": str(e)}
+
+
 # Module-level ASGI app for external uvicorn invocation
 app = mcp.streamable_http_app() if MCP_TRANSPORT in ("http", "streamable-http") else None
 
